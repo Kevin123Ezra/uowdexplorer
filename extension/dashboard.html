@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UOWD Explorer</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+  <aside class="side">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">U</span>
+      <span class="brand-name">UOWD Explorer<small>Moodle · SOLS · MY|UOWD</small></span>
+    </div>
+    <nav id="nav" aria-label="Sections">
+      <a href="#overview" data-view="overview" data-icon="overview"><span class="label">Overview</span></a>
+      <div class="nav-group overline">Study</div>
+      <a href="#due" data-view="due" data-icon="clock"><span class="label">Due</span><b class="count" data-count="due"></b></a>
+      <a href="#materials" data-view="materials" data-icon="book"><span class="label">Materials</span></a>
+      <a href="#grades" data-view="grades" data-icon="grad"><span class="label">Grades</span></a>
+      <a href="#timetable" data-view="timetable" data-icon="calendar"><span class="label">Timetable</span></a>
+      <div class="nav-group overline">Campus</div>
+      <a href="#rooms" data-view="rooms" data-icon="door"><span class="label">Rooms</span></a>
+      <a href="#mail" data-view="mail" data-icon="mail"><span class="label">SOLSMail</span><b class="count" data-count="mail"></b></a>
+      <a href="#account" data-view="account" data-icon="wifi"><span class="label">Wi-Fi &amp; settings</span></a>
+    </nav>
+    <div class="side-foot">
+      <button id="refresh" class="btn" type="button" title="Refresh all sites"><span class="label">Refresh</span></button>
+      <div id="last" class="muted small"></div>
+    </div>
+  </aside>
+  <main id="view"></main>
+</body>
+</html>

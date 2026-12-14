@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "UOWD Explorer",
+  "version": "0.1.0",
+  "description": "One dashboard for Moodle, SOLS, MY|UOWD and Resource Booker, with due-date and SOLSMail alerts.",
+  "permissions": ["storage", "alarms", "notifications", "downloads", "offscreen", "tabs", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": [
+    "https://login.microsoftonline.com/*",
+    "https://moodle.uowplatform.edu.au/*",
+    "https://solss.uow.edu.au/*",
+    "https://my.uowdubai.ac.ae/*",
+    "https://resourcebooker.uowdubai.ac.ae/*",
+    "https://cyon-syd-v4-api-d3-01.azurewebsites.net/*"
+  ],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "icons": { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": { "default_title": "Open UOWD Explorer", "default_icon": { "16": "icons/icon16.png", "48": "icons/icon48.png" } },
+  "content_scripts": [
+    {
+      "matches": ["https://resourcebooker.uowdubai.ac.ae/*"],
+      "js": ["content/rb-token.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://solss.uow.edu.au/sid/*"],
+      "js": ["content/sols-entry.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
