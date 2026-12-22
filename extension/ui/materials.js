@@ -1,17 +1,41 @@
-import { h, mount, spinner, errorBox, statusBox, store, save, pageHeader, panel, emptyState, badge, btn, segmented, icon } from './dom.js';
+import { h, mount, relTime, spinner, errorBox, statusBox, store, save, pageHeader, panel, emptyState, badge, btn, segmented, icon } from './dom.js';
 import { fileKind } from './icons.js';
-import { getCourseContents, resolveResource, folderFiles } from '../lib/moodle.js';
+import { getCourseContents, resolveResource, folderFiles, materialsKey, folderKey } from '../lib/moodle.js';
 import { safeName, pool } from '../lib/util.js';
 
 const FILE_TYPES = ['resource', 'folder'];
 // Types the browser shows in a tab (PDFs open in Brave's PDF viewer).
 const VIEWABLE = /\.(pdf|png|jpe?g|gif|webp|svg|txt|html?|mp4|webm|mp3)$/i;
 
-// Cache lookups so opening then downloading doesn't hit Moodle twice.
-const resolved = new Map();
-const folders = new Map();
-const resolveCached = (cmid) => { if (!resolved.has(cmid)) resolved.set(cmid, resolveResource(cmid).catch((e) => { resolved.delete(cmid); throw e; })); return resolved.get(cmid); };
-const folderCached = (cmid) => { if (!folders.has(cmid)) folders.set(cmid, folderFiles(cmid).catch((e) => { folders.delete(cmid); throw e; })); return folders.get(cmid); };
+// A saved list younger than this is shown without asking Moodle again.
+const FRESH = 5 * 60e3;
+
+// Remember lookups briefly so opening then downloading doesn't hit Moodle twice.
+function remember(fn) {
+  const seen = new Map(); // key -> { at, value: Promise }
+  return (key) => {
+    const hit = seen.get(key);
+    if (hit && Date.now() - hit.at < FRESH) return hit.value;
+    const entry = { at: Date.now(), value: fn(key) };
+    entry.value.catch(() => { if (seen.get(key) === entry) seen.delete(key); });
+    seen.set(key, entry);
+    return entry.value;
+  };
+}
+const resolveCached = remember(resolveResource);
+const folderCached = remember(async (cmid) => {
+  const files = await folderFiles(cmid);
+  await save(folderKey(cmid), { at: Date.now(), files });
+  return files;
+});
+
+// Record downloads one at a time against what's stored now, so downloads from
+// two subjects at once don't overwrite each other's records.
+let recordQueue = Promise.resolve();
+function recordDownload(cmid, rev) {
+  recordQueue = recordQueue.catch(() => {}).then(async () => save('downloaded', { ...(await store('downloaded', {})), [cmid]: rev }));
+  return recordQueue;
+}
 
 const basePath = (course, section) => `UOWD/${safeName(course.code)}/${safeName(section)}`;
 
@@ -59,34 +83,94 @@ export default async function materials(root, { data, status }) {
   );
   if (!courses.length) { mount(root, panel({}, emptyState({ icon: 'book', title: 'No Moodle subjects yet', hint: 'Press Refresh to load your subjects.' }))); return; }
 
+  const checked = h('div', { class: 'small muted materials-checked', role: 'status' });
+  const alerts = h('div', {});
   const body = h('div', {});
   let active = await store('materialsCourse', courses[0].id);
   if (!courses.some((c) => c.id === active)) active = courses[0].id;
 
   mount(root,
     h('div', { class: 'segmented-bar' }, segmented(courses.map((c) => [c.id, c.code]), active, (id) => { active = id; save('materialsCourse', id); load(); }, 'Subject')),
-    body);
+    checked, alerts, body);
+
+  let loadId = 0;
+  let view = null; // what's on screen: { id, at, json, downloading, pending, selected, open }
 
   async function load() {
     const course = courses.find((c) => c.id === active);
-    body.replaceChildren(panel({}, spinner(`Reading ${course.code}…`)));
+    const id = ++loadId;
+    const key = materialsKey(course.id);
+    alerts.replaceChildren();
+    checked.textContent = '';
+    const saved = await store(key, null);
+    if (id !== loadId) return; // switched subject meanwhile
+    if (saved) {
+      await show(course, saved);
+      if (Date.now() - saved.at < FRESH || id !== loadId) return;
+      checked.textContent = 'Checking Moodle for changes…';
+    } else {
+      view = null;
+      body.replaceChildren(panel({}, spinner(`Reading ${course.code}…`)));
+    }
     let sections;
     try {
       sections = await getCourseContents(course.id);
+      if (!sections.length && saved) throw new Error('Moodle sent an empty subject page.');
     } catch (e) {
-      body.replaceChildren(errorBox(e, load));
+      if (id !== loadId) return;
+      if (!view) { body.replaceChildren(errorBox(e, load)); return; }
+      // Keep the saved list usable; just say it couldn't be checked.
+      showChecked(view.at);
+      alerts.replaceChildren(errorBox(e, load));
       return;
     }
-    if (course.id !== active) return; // switched subject while loading
+    const entry = { at: Date.now(), sections };
+    await save(key, entry);
+    if (id === loadId) await show(course, entry);
+  }
+
+  function showChecked(at) {
+    checked.textContent = `Checked ${Date.now() - at < 60e3 ? 'just now' : relTime(at)}`;
+  }
+
+  // Draw a list, or leave the page alone if it's the same as what's showing.
+  async function show(course, entry) {
+    const json = JSON.stringify(entry.sections);
+    const same = () => view?.id === course.id;
+    if (same() && view.at > entry.at) return;
+    if (same() && view.json === json) { view.at = entry.at; showChecked(entry.at); return; }
+    // Don't redraw rows under a running download; do it when that finishes.
+    if (same() && view.downloading) { view.pending = entry; return; }
     const downloaded = await store('downloaded', {});
+    if (course.id !== active || (same() && (view.at > entry.at || view.json === json))) return;
+    if (same() && view.downloading) { view.pending = entry; return; }
+    // Keep ticks and open folders for items that are still there.
+    const ids = new Set(entry.sections.flatMap((s) => s.items.map((i) => i.cmid)));
+    const keep = (set) => new Set([...(same() ? set : [])].filter((x) => ids.has(x)));
+    view = { id: course.id, at: entry.at, json, downloading: false, pending: null, selected: keep(view?.selected), open: keep(view?.open) };
+    showChecked(entry.at);
+    draw(course, entry.sections, downloaded, view);
+  }
+
+  // The background refresh saves new lists too: pick them up while open.
+  const onSaved = (changes) => {
+    if (!body.isConnected) { chrome.storage.onChanged.removeListener(onSaved); return; }
+    const entry = changes[materialsKey(active)]?.newValue;
+    if (!entry) return;
+    alerts.replaceChildren();
+    show(courses.find((c) => c.id === active), entry);
+  };
+  chrome.storage.onChanged.addListener(onSaved);
+
+  function draw(course, sections, downloaded, me) {
+    const { selected } = me;
     const rows = [];
-    const selected = new Set();
     const counter = h('span', { class: 'count-label' });
     const progress = h('span', { class: 'small muted num' });
     const dlBtn = btn('Download selected', { variant: 'primary', icon: 'download', disabled: true });
     const sync = () => {
       counter.textContent = selected.size ? `${selected.size} selected` : 'None selected';
-      dlBtn.disabled = !selected.size;
+      dlBtn.disabled = me.downloading || !selected.size;
       rows.forEach((r) => {
         r.box.checked = selected.has(r.item.cmid);
         r.row.classList.toggle('is-selected', r.box.checked);
@@ -106,13 +190,13 @@ export default async function materials(root, { data, status }) {
       h('div', { class: 'list' },
         ...files.map((item) => {
           const box = h('input', { type: 'checkbox', title: 'Select for download', 'aria-label': `Select ${item.name}`, onchange: () => { box.checked ? selected.add(item.cmid) : selected.delete(item.cmid); sync(); } });
-          const isNew = !downloaded[item.cmid];
+          let isNew = !downloaded[item.cmid];
           const state = h('span', { class: 'state' });
           let badgeEl = isNew ? badge('New', 'danger') : badge('Saved', 'success', 'check');
-          const markSaved = () => { const b = badge('Saved', 'success', 'check'); badgeEl.replaceWith(b); badgeEl = b; setState(state, ''); };
+          const markSaved = () => { isNew = false; const b = badge('Saved', 'success', 'check'); badgeEl.replaceWith(b); badgeEl = b; setState(state, ''); };
           const fail = (e) => {
             setState(state, e.name === 'NeedsLogin' ? 'Signed out' : 'Failed', 'bad');
-            if (e.name === 'NeedsLogin') body.prepend(errorBox(e, load));
+            if (e.name === 'NeedsLogin') alerts.replaceChildren(errorBox(e, load));
           };
 
           if (item.type === 'resource') {
@@ -129,44 +213,52 @@ export default async function materials(root, { data, status }) {
               state, badgeEl,
               btn('', { variant: 'ghost', size: 'sm', icon: 'download', title: 'Download', onclick: async () => {
                 setState(state, 'Saving…');
-                try { downloaded[item.cmid] = await downloadItem(course, s.title, item); await save('downloaded', downloaded); markSaved(); } catch (e) { fail(e); }
+                try { await recordDownload(item.cmid, await downloadItem(course, s.title, item)); markSaved(); } catch (e) { fail(e); }
               } }));
-            rows.push({ item, box, row, state, markSaved, section: s.title, isNew });
+            rows.push({ item, box, row, state, markSaved, section: s.title, isNew: () => isNew });
             return row;
           }
 
           // Folder: click to expand and see what's inside.
           const inner = h('div', { class: 'folder-files', hidden: true });
           let loaded = false;
+          const showFiles = (list) => {
+            const folderBase = `${basePath(course, s.title)}/${safeName(item.name)}`;
+            inner.replaceChildren(...(list.length ? list.map((f) => {
+              const name = f.path[f.path.length - 1];
+              const st = h('span', { class: 'state' });
+              const savePath = `${folderBase}/${f.path.map((p) => safeName(p, 100)).join('/')}`;
+              return h('div', { class: 'file-row' },
+                h('span', { class: 'sub-icon' }, icon(fileKind(name)[0])),
+                h('button', { class: 'linkish grow', title: 'Open', onclick: async () => { try { await openOrSave(f.url, name, savePath); if (!VIEWABLE.test(name)) setState(st, 'Saved to Downloads', 'ok'); } catch (e) { setState(st, 'Failed', 'bad'); } } },
+                  h('span', { class: 'truncate' }, f.path.join(' / '))),
+                st,
+                btn('', { variant: 'ghost', size: 'sm', icon: 'download', title: 'Download', onclick: async () => { try { await saveFile(f.url, savePath); setState(st, 'Saved', 'ok'); } catch { setState(st, 'Failed', 'bad'); } } }));
+            }) : [h('div', { class: 'empty-note small muted' }, 'This folder is empty.')]));
+          };
           const opener = h('button', { class: 'linkish grow', title: 'Show files in this folder', 'aria-expanded': 'false' }, h('span', { class: 'truncate' }, item.name), icon('chevronRight'));
           opener.querySelector('.svg-icon').classList.add('chev');
           const toggle = async () => {
             inner.hidden = !inner.hidden;
             opener.setAttribute('aria-expanded', String(!inner.hidden));
+            if (inner.hidden) me.open.delete(item.cmid); else me.open.add(item.cmid);
             if (loaded || inner.hidden) return;
-            inner.replaceChildren(spinner('Opening folder…', true));
+            // Show the saved list at once, then check it against Moodle.
+            const before = (await store(folderKey(item.cmid), null))?.files;
+            if (before) showFiles(before); else inner.replaceChildren(spinner('Opening folder…', true));
             try {
               const list = await folderCached(item.cmid);
               loaded = true;
-              const folderBase = `${basePath(course, s.title)}/${safeName(item.name)}`;
-              inner.replaceChildren(...(list.length ? list.map((f) => {
-                const name = f.path[f.path.length - 1];
-                const st = h('span', { class: 'state' });
-                const savePath = `${folderBase}/${f.path.map((p) => safeName(p, 100)).join('/')}`;
-                return h('div', { class: 'file-row' },
-                  h('span', { class: 'sub-icon' }, icon(fileKind(name)[0])),
-                  h('button', { class: 'linkish grow', title: 'Open', onclick: async () => { try { await openOrSave(f.url, name, savePath); if (!VIEWABLE.test(name)) setState(st, 'Saved to Downloads', 'ok'); } catch (e) { setState(st, 'Failed', 'bad'); } } },
-                    h('span', { class: 'truncate' }, f.path.join(' / '))),
-                  st,
-                  btn('', { variant: 'ghost', size: 'sm', icon: 'download', title: 'Download', onclick: async () => { try { await saveFile(f.url, savePath); setState(st, 'Saved', 'ok'); } catch { setState(st, 'Failed', 'bad'); } } }));
-              }) : [h('div', { class: 'empty-note small muted' }, 'This folder is empty.')]));
+              if (JSON.stringify(list) !== JSON.stringify(before)) showFiles(list);
             } catch (e) {
-              inner.replaceChildren(errorBox(e, () => { inner.hidden = true; toggle(); }));
+              const box = errorBox(e, () => { inner.hidden = true; toggle(); });
+              if (before) inner.prepend(box); else inner.replaceChildren(box);
             }
           };
           opener.addEventListener('click', toggle);
+          if (me.open.has(item.cmid)) toggle();
           const row = h('div', { class: 'file-row' }, box, fileIcon(item.name, true), opener, state, badgeEl);
-          rows.push({ item, box, row, state, markSaved, section: s.title, isNew });
+          rows.push({ item, box, row, state, markSaved, section: s.title, isNew: () => isNew });
           return h('div', {}, row, inner);
         }),
         ...others.map((o) => h('div', { class: 'file-row' },
@@ -176,6 +268,7 @@ export default async function materials(root, { data, status }) {
     }).filter(Boolean);
 
     dlBtn.onclick = async () => {
+      me.downloading = true;
       dlBtn.disabled = true;
       const todo = rows.filter((r) => selected.has(r.item.cmid));
       let done = 0, failed = 0;
@@ -183,8 +276,7 @@ export default async function materials(root, { data, status }) {
       const results = await pool(todo, 3, async (r) => {
         setState(r.state, 'Saving…');
         try {
-          const rev = await downloadItem(course, r.section, r.item);
-          downloaded[r.item.cmid] = rev;
+          await recordDownload(r.item.cmid, await downloadItem(course, r.section, r.item));
           r.markSaved();
         } catch (e) {
           failed++;
@@ -195,17 +287,19 @@ export default async function materials(root, { data, status }) {
           progress.textContent = `${done} / ${todo.length}${failed ? ` · ${failed} failed` : ''}`;
         }
       });
-      await save('downloaded', downloaded);
+      me.downloading = false;
       const loginErr = results.find((x) => !x.ok && x.error?.name === 'NeedsLogin');
-      if (loginErr) body.prepend(errorBox(loginErr.error, load));
-      selected.clear();
+      if (loginErr) alerts.replaceChildren(errorBox(loginErr.error, load));
+      // Anything that failed stays ticked, ready to try again.
+      todo.forEach((r, i) => { if (results[i].ok) selected.delete(r.item.cmid); });
       sync();
+      if (view === me && me.pending) show(course, me.pending);
     };
 
     body.replaceChildren(
       panel({ cls: 'sticky-bar row spread' },
         h('div', { class: 'row tight' },
-          btn('Select new', { variant: 'ghost', size: 'sm', onclick: () => { rows.filter((r) => r.isNew).forEach((r) => selected.add(r.item.cmid)); sync(); } }),
+          btn('Select new', { variant: 'ghost', size: 'sm', onclick: () => { rows.filter((r) => r.isNew()).forEach((r) => selected.add(r.item.cmid)); sync(); } }),
           btn('Select all', { variant: 'ghost', size: 'sm', onclick: () => { rows.forEach((r) => selected.add(r.item.cmid)); sync(); } }),
           btn('Clear', { variant: 'ghost', size: 'sm', onclick: () => { selected.clear(); sync(); } })),
         h('div', { class: 'row' }, counter, progress, dlBtn)),

@@ -15,13 +15,17 @@ async function refreshMoodle() {
   const [courses, events] = await Promise.all([moodle.getCourses(), moodle.getDueEvents()]);
   // Count file-like items per course so we can say "3 new files in ECTE233".
   const contents = await pool(courses, 3, (c) => moodle.getCourseContents(c.id));
-  const materials = {};
+  const materials = {}, contentsById = {};
   courses.forEach((c, i) => {
-    if (!contents[i].ok) return;
+    // A course page always has sections; none means it didn't load properly.
+    if (!contents[i].ok || !contents[i].value.length) return;
+    contentsById[c.id] = contents[i].value;
     materials[c.id] = contents[i].value
       .flatMap((s) => s.items.filter((x) => ['resource', 'folder'].includes(x.type)).map((x) => ({ cmid: x.cmid, name: x.name, section: s.title })));
   });
-  return { courses, events, materials };
+  // `contents` is the full list for the Materials tab; the service worker stores
+  // it separately (see saveMaterials).
+  return { courses, events, materials, contents: contentsById };
 }
 
 async function refreshSols(ctx) {

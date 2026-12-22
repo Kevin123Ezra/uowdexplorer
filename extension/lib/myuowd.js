@@ -7,7 +7,9 @@ import { NeedsLogin, fetchText, parseHTML, clean, extractJsonArray } from './uti
 export const MYUOWD = 'https://my.uowdubai.ac.ae';
 
 function checkLogin(r) {
-  if (/restricted to students/i.test(r.text) || (!/timetableData/.test(r.text) && /\/timetable\//.test(r.url))) {
+  // Signed out, the site shows a "restricted" page or sends us to Microsoft;
+  // either way the timetable data is missing.
+  if (/restricted to students/i.test(r.text) || !/timetableData/.test(r.text)) {
     throw new NeedsLogin('MY|UOWD');
   }
 }
@@ -37,8 +39,7 @@ function slim(x) {
   };
 }
 
-// semesterId omitted -> the site's default (= current) semester.
-export async function getTimetable(semesterId) {
+async function loadViewer(semesterId) {
   const r = await fetchText(`${MYUOWD}/timetable/viewer${semesterId ? `?semester=${encodeURIComponent(semesterId)}` : ''}`);
   checkLogin(r);
   const doc = parseHTML(r.text);
@@ -46,16 +47,19 @@ export async function getTimetable(semesterId) {
     const label = clean((i.closest('label') || i.parentElement).textContent);
     return { id: i.value, name: label, checked: i.checked, onOffer: /subjects on offer/i.test(label) };
   });
-  const rows = extractJsonArray(r.text, 'var timetableData') || [];
-  return {
-    semesters,
-    selected: semesters.find((s) => s.checked)?.id || semesterId || null,
-    classes: rows.map(slim),
-  };
+  return { text: r.text, semesters, selected: semesters.find((s) => s.checked)?.id || semesterId || null };
 }
 
+// semesterId omitted -> the site's default (= current) semester.
+export async function getTimetable(semesterId) {
+  const { text, semesters, selected } = await loadViewer(semesterId);
+  const rows = extractJsonArray(text, 'var timetableData') || [];
+  return { semesters, selected, classes: rows.map(slim) };
+}
+
+// For the background check: just the semester list, without the class data.
 export async function getSemesters() {
-  const { semesters, selected } = await getTimetable();
+  const { semesters, selected } = await loadViewer();
   return { semesters, current: selected };
 }
 

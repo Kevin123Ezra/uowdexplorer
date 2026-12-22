@@ -38,13 +38,17 @@ export default async function rooms(root) {
     const days = Array.from({ length: (rules.maxDaysAhead ?? 13) + 1 }, (_, i) => addDays(today, i));
     const maxDur = rules.maxMinutes || 240;
     const dateSel = h('select', {}, ...days.map((d, i) => h('option', { value: d }, i === 0 ? `Today · ${dayLabel(d)}` : i === 1 ? `Tomorrow · ${dayLabel(d)}` : dayLabel(d))));
-    const nowNext = fromMin(Math.min(toMin('22:00'), Math.ceil(toMin(hmDubai(new Date())) / 15) * 15));
-    const fromSel = h('select', {}, ...timeOptions(OPEN, fromMin(toMin(CLOSE) - 15)).map((t) => h('option', { value: t, selected: t === (toMin(nowNext) > toMin(OPEN) ? nowNext : '09:00') }, t)));
+    const nowNext = fromMin(Math.min(toMin(CLOSE) - 15, Math.ceil(toMin(hmDubai(new Date())) / 15) * 15));
+    const fromSel = h('select', {}, ...timeOptions(OPEN, fromMin(toMin(CLOSE) - 15)).map((t) => h('option', { value: t, selected: t === (toMin(nowNext) >= toMin(OPEN) ? nowNext : '09:00') }, t)));
     const durSel = h('select', {}, ...timeOptions('00:15', fromMin(maxDur), 15).map((t) => { const m = toMin(t); return h('option', { value: m, selected: m === Math.min(60, maxDur) }, m < 60 ? `${m} min` : `${m / 60} h`.replace('.5 h', ' h 30').replace('.25 h', ' h 15').replace('.75 h', ' h 45')); }));
     const results = h('div', {});
     const freeArea = h('div', {});
 
+    // Only the latest click may draw its results; an earlier, slower one is dropped.
+    let searchId = 0, freeId = 0, allRooms = null;
+
     const search = async () => {
+      const id = ++searchId;
       const date = dateSel.value, from = fromSel.value;
       const to = fromMin(Math.min(toMin(CLOSE), toMin(from) + Number(durSel.value)));
       const reasons = rb.checkRules(rules, mine, { date, from, to });
@@ -53,9 +57,10 @@ export default async function rooms(root) {
       try {
         found = (await Promise.all(types.map((t) => rb.searchFree(t, date, from, to)))).flat();
       } catch (e) {
-        results.replaceChildren(errorBox(e, search));
+        if (id === searchId) results.replaceChildren(errorBox(e, search));
         return;
       }
+      if (id !== searchId) return;
       results.replaceChildren(panel({
         title: `${dayLabel(date)} · ${from}–${to}`,
         sub: 'Rooms free for the whole time',
@@ -74,11 +79,15 @@ export default async function rooms(root) {
     };
 
     const showFree = async () => {
+      const id = ++freeId;
       const date = dateSel.value;
       freeArea.replaceChildren(panel({}, spinner('Reading every room\'s calendar…')));
       try {
-        const all = (await Promise.all(types.map((t) => rb.listRooms(t)))).flat();
+        const all = allRooms ||= (await Promise.all(types.map((t) => rb.listRooms(t)))).flat();
         const busy = await pool(all, 4, (r) => rb.busyTimes(r.typeId, r.id, date));
+        if (id !== freeId) return;
+        const signedOut = busy.find((b) => b.error?.name === 'NeedsLogin');
+        if (signedOut) throw signedOut.error;
         const notBefore = date === todayDubai() ? hmDubai(new Date()) : null;
         freeArea.replaceChildren(panel({
           title: `Free times · ${dayLabel(date)}`,
@@ -103,7 +112,7 @@ export default async function rooms(root) {
                 : h('span', { class: 'small muted' }, 'Fully booked'));
         })]))));
       } catch (e) {
-        freeArea.replaceChildren(errorBox(e, showFree));
+        if (id === freeId) freeArea.replaceChildren(errorBox(e, showFree));
       }
     };
 

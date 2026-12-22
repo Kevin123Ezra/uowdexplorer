@@ -20,6 +20,10 @@ function left(ms) {
   return h >= 48 ? `${Math.round(h / 24)} days` : h >= 1 ? `${h} h` : `${Math.max(1, Math.round(ms / 60e3))} min`;
 }
 
+// What we've already seen only grows: if a page comes back empty once, its items
+// must not all look new the next time.
+const union = (a, b) => [...new Set([...(a || []), ...b])];
+
 export function computeAlerts(data, memory, settings, now = Date.now()) {
   const mem = {
     sent: { ...(memory.sent || {}) },
@@ -38,12 +42,13 @@ export function computeAlerts(data, memory, settings, now = Date.now()) {
     if (!e.actionable) continue; // already submitted / nothing to do
     const until = e.due - now;
     if (until < 0) {
-      if (until > -3 * 24 * HOUR) once(`overdue:${e.id}`, { title: `Overdue: ${e.activity}`, message: `${e.course} — was due ${fmtDue(e.due)}. ${e.action}`, url: e.url });
+      if (until > -3 * 24 * HOUR) once(`overdue:${e.id}:${e.due}`, { title: `Overdue: ${e.activity}`, message: `${e.course} — was due ${fmtDue(e.due)}. ${e.action}`, url: e.url });
       continue;
     }
+    // The due time is part of the key, so a moved deadline alerts again.
     // Only the tightest threshold we're inside, so a new item doesn't fire 3 alerts at once.
     const th = [...settings.dueAlertHours].sort((a, b) => a - b).find((h) => until <= h * HOUR);
-    if (th != null) once(`due:${e.id}:${th}`, { title: `Due in ${left(until)}: ${e.activity}`, message: `${e.course} — ${fmtDue(e.due)}. ${e.action}`, url: e.url });
+    if (th != null) once(`due:${e.id}:${th}:${e.due}`, { title: `Due in ${left(until)}: ${e.activity}`, message: `${e.course} — ${fmtDue(e.due)}. ${e.action}`, url: e.url });
   }
 
   // --- New Moodle materials --------------------------------------------
@@ -53,7 +58,7 @@ export function computeAlerts(data, memory, settings, now = Date.now()) {
     const next = {};
     const courses = Object.fromEntries((data.moodle.courses || []).map((c) => [c.id, c]));
     for (const [cid, items] of Object.entries(mats)) {
-      next[cid] = items.map((x) => x.cmid);
+      next[cid] = union(prev?.[cid], items.map((x) => x.cmid));
       if (prev && prev[cid]) {
         const fresh = items.filter((x) => !prev[cid].includes(x.cmid));
         if (fresh.length) once(`mat:${cid}:${fresh.map((x) => x.cmid).join(',')}`, {
@@ -75,7 +80,7 @@ export function computeAlerts(data, memory, settings, now = Date.now()) {
         once(`mail:${m.id}`, { title: `SOLSMail: ${m.title}`, message: m.preview.slice(0, 140), url: 'dashboard.html#mail' });
       }
     }
-    mem.mailIds = ids;
+    mem.mailIds = union(mem.mailIds, ids).slice(-500);
     for (const m of s.mail) {
       if (m.time && now - m.time > settings.solsMailWarnDays * 24 * HOUR) {
         const daysLeft = Math.max(0, 7 - Math.floor((now - m.time) / (24 * HOUR)));
@@ -87,14 +92,15 @@ export function computeAlerts(data, memory, settings, now = Date.now()) {
       }
     }
 
-    const markKeys = s.results.subjects.flatMap((sub) => sub.items.filter((i) => i.mark).map((i) => `${sub.code}|${i.name}|${i.mark}`));
+    const marks = s.results.subjects.flatMap((sub) => sub.items.filter((i) => i.mark)
+      .map((i) => ({ key: `${sub.code}|${i.name}|${i.mark}`, code: sub.code, name: i.name, mark: i.mark })));
     if (mem.marks) {
-      for (const k of markKeys.filter((x) => !mem.marks.includes(x))) {
-        const [code, name, mark] = k.split('|');
-        once(`mark:${k}`, { title: `New mark in ${code}`, message: `${name}: ${mark}`, url: 'dashboard.html#grades' });
+      for (const m of marks.filter((x) => !mem.marks.includes(x.key))) {
+        once(`mark:${m.key}`, { title: `New mark in ${m.code}`, message: `${m.name}: ${m.mark}`, url: 'dashboard.html#grades' });
       }
     }
-    mem.marks = markKeys;
+    // No subjects at all means the page didn't load properly, not "no marks yet".
+    if (s.results.subjects.length) mem.marks = union(mem.marks, marks.map((m) => m.key));
 
     const finalKeys = s.record.filter((r) => r.grade).map((r) => `${r.year}|${r.session}|${r.code}|${r.mark}|${r.grade}`);
     if (mem.finals) {
@@ -103,7 +109,7 @@ export function computeAlerts(data, memory, settings, now = Date.now()) {
         once(`final:${k}`, { title: `Final grade: ${code}`, message: `${mark} ${grade}`, url: 'dashboard.html#grades' });
       }
     }
-    mem.finals = finalKeys;
+    if (s.record.length) mem.finals = union(mem.finals, finalKeys);
   }
 
   // --- New semester -> Wi-Fi password + timetable --------------------------

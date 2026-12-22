@@ -65,7 +65,7 @@ export async function solsOk(entryUrl) {
   const r = await fetch(entryUrl, { credentials: 'include' });
   return !/sols_login|login\.microsoftonline/.test(r.url) && /Student Online Services|My SOLS/.test(await r.text());
 }
-const rbOk = (since) => chrome.runtime.sendMessage({ cmd: 'rbTokenSince', since }).then((r) => !!r?.ok);
+const rbOk = () => chrome.runtime.sendMessage({ cmd: 'rbTokenOk' }).then((r) => !!r?.ok);
 
 export async function login(site, ctx = {}) {
   switch (site) {
@@ -81,10 +81,9 @@ export async function login(site, ctx = {}) {
       if (!ctx.solsEntryUrl) return false;
       if (await solsOk(ctx.solsEntryUrl)) return true;
       return frameLogin(SOLS_LOGIN_URL, () => solsOk(ctx.solsEntryUrl));
-    case 'rb': {
-      const since = Date.now();
-      return frameLogin(RB_LOGIN_URL, () => rbOk(since));
-    }
+    case 'rb':
+      if (await rbOk()) return true;
+      return frameLogin(RB_LOGIN_URL, rbOk);
     default:
       return false;
   }

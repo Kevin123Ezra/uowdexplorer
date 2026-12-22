@@ -195,7 +195,7 @@ body { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); min-h
 .side-foot #last { text-align: center; }
 
 main { width: 100%; max-width: var(--content-max); margin: 0 auto; padding: var(--s-10) var(--s-10) var(--s-12); min-width: 0; }
-main.enter > * { animation: enter .28s var(--ease) both; }
+main.enter > .page > * { animation: enter .28s var(--ease) both; }
 @keyframes enter { from { opacity: 0; transform: translateY(4px); } }
 
 /* 4. Components ------------------------------------------------------------ */
@@ -424,6 +424,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin:
 .sticky-bar { position: sticky; top: calc(var(--sticky-top) + var(--s-3)); z-index: 5; margin-bottom: var(--s-5); padding: var(--s-2) var(--s-2) var(--s-2) var(--s-3); box-shadow: var(--shadow-md); }
 .sticky-bar .count-label { color: var(--text-2); font-size: var(--text-sm); font-weight: 500; padding: 0 var(--s-2); }
 .file-row { display: flex; align-items: center; gap: var(--s-3); padding: 10px var(--s-5); border-top: 1px solid var(--border); min-width: 0; transition: background-color .12s var(--ease); }
+.materials-checked { min-height: 1.5em; margin-bottom: var(--s-2, 8px); }
 .file-row:first-child { border-top: 0; }
 .file-row:hover { background: var(--surface-2); }
 .file-row.is-selected { background: var(--brand-soft); }

@@ -31,12 +31,21 @@ Plain ES modules. It reuses the browser's existing sign-ins and never handles pa
 - Real-world actions (making a booking, changing a password) need the user's explicit OK first.
 
 ## Current state
-- Git: one commit (`a21e740 Initial commit`, 2026-12-14) on `main`.
-- **Uncommitted work in progress — SOLS marks year selector:**
-  - `extension/lib/sols.js`: new `parseResultsForm()` saves the `p_select_year` dropdown's years, form action and hidden fields; `parseAssignmentResults()` now returns `{ year, years, form, subjects }` and skips SOLS's "Not Available" placeholder rows; new exported `getResultsForYear(form, year)` loads another year by sending the form fields as a **GET** (SOLS's form POSTs, but a cross-site POST from the extension page may not carry the session cookie; the GET form was reported as checked live).
-  - `extension/ui/grades.js`: "Assessment marks" section gets a year `<select>` when SOLS lists more than one year. The refreshed year renders from storage; other years are fetched from the dashboard page and cached per tab (`yearCache`); `chosenYear` survives background re-renders. Subjects with no items show "No assessment results posted yet."
-  - Both files pass `node --check`, and `spinner`/`errorBox`/`absUrl` exist. **Not yet verified in the browser**: reload the extension, open Grades, switch years, confirm marks load and that an expired SOLS session shows the sign-in error rather than a blank.
-  - Then commit (the user decides when).
+- The SOLS marks year selector is committed (`b0a777b`): `getResultsForYear()` in `lib/sols.js` loads another year by sending the form fields as a **GET** (a cross-site POST may not carry the session cookie).
+- **Bug-fix pass and Materials caching, 2026-12-22:**
+  - Materials lists are saved in `chrome.storage.local` as `materials:<courseId>` and `folder:<cmid>` (names and links only, no files). The tab shows the saved list at once, re-checks Moodle if it's over 5 minutes old, and redraws only if something changed (keeping ticks and open folders). The background refresh updates the same keys and removes those of courses no longer listed.
+  - `background.js`: a slow sign-in on one site no longer delays the others (results are committed per site); refresh requests queue instead of being dropped; the sign-in backoff resets whenever a site reads fine; a failed offscreen start no longer sticks.
+  - Resource Booker token: an old token re-reported by the site keeps its age, and a 401 marks it `rejected` instead of deleting it (a 403 still deletes it, so the same token can be accepted again). The sign-in tab closes only once a usable token arrives (`tokenUsable()` in `lib/rb.js`).
+  - Alerts: "seen" lists only grow, so one empty page can't cause a flood; due alerts include the due time, so a moved deadline alerts again (expect one repeat of current due alerts after updating).
+  - Rooms: bookings running to or past midnight count as busy; gaps are trimmed to 15-minute steps.
+  - Moodle: one `/my/` load per refresh, one retry on a stale sesskey, and paging past 50 events with `aftereventid`.
+  - Dashboard: each render gets its own `.page` container (async views must only mount into the `root` they were given); planner, materials and rooms ignore out-of-date responses.
+- **Tested only with a stubbed `chrome` and made-up site data. Still to check in a signed-in Brave** (reload the extension first):
+  1. Refresh loads all three sites, with no surprise notifications beyond the one repeat.
+  2. Resource Booker: "Sign in" with an expired token, and that the tab stays open until you're in.
+  3. SOLS sign-in after the session expires.
+  4. Materials: the second visit shows the list instantly, then "Checked just now".
+  5. Grades: switch years; an expired session shows the sign-in box, not a blank.
 
 ## Open items (from `site-map/README.md`)
 1. Resource Booker create-booking endpoint is uncaptured, so **Book** only opens the room's calendar. Needs one real booking, with the user's OK.

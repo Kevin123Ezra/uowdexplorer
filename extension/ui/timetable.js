@@ -53,7 +53,7 @@ async function planner(root, data) {
         h('div', { class: 'field wide' }, h('span', { class: 'field-label' }, 'Subject'), subjInput, datalist),
         h('div', { class: 'toolbar-actions' },
           btn('Add', { icon: 'plus', onclick: () => addSubject(subjInput.value) }),
-          mine.length && btn(`Add my subjects (${mine.join(', ').length <= 32 ? mine.join(', ') : mine.length})`, { variant: 'ghost', title: mine.join(', '), onclick: () => mine.forEach((c) => addSubject(c, true)) })))),
+          mine.length > 0 && btn(`Add my subjects (${mine.join(', ').length <= 32 ? mine.join(', ') : mine.length})`, { variant: 'ghost', title: mine.join(', '), onclick: () => mine.forEach((c) => addSubject(c, true)) })))),
     area);
   subjInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addSubject(subjInput.value); });
 
@@ -72,14 +72,17 @@ async function planner(root, data) {
   function alertBox(msg) { area.prepend(notice('warn', msg)); }
 
   async function load() {
+    const id = semId;
+    tt = null; // until this semester is in, nothing may draw with the old one
     area.replaceChildren(panel({}, spinner('Loading timetable…')));
     try {
-      if (!cache.has(semId)) cache.set(semId, await getTimetable(semId));
-      tt = cache.get(semId);
+      if (!cache.has(id)) cache.set(id, await getTimetable(id));
     } catch (e) {
-      area.replaceChildren(errorBox(e, load));
+      if (id === semId) area.replaceChildren(errorBox(e, load));
       return;
     }
+    if (id !== semId) return; // switched semester while loading
+    tt = cache.get(id);
     const subjects = new Map();
     tt.classes.forEach((c) => subjects.set(c.code, c.name));
     datalist.replaceChildren(...[...subjects].sort().map(([c, n]) => h('option', { value: `${c} ${n}` })));
@@ -87,6 +90,7 @@ async function planner(root, data) {
   }
 
   function draw() {
+    if (!tt) return; // still loading; load() draws when it's done
     const p = plan();
     const sem = semesters.find((s) => s.id === semId);
     const timed = tt.classes.some((c) => c.start);
@@ -104,8 +108,8 @@ async function planner(root, data) {
         const timedOpts = g.options.filter((o) => o.start);
         if (!timedOpts.length) return h('div', { class: 'choice-group small muted' }, `${g.type || 'Class'}: times not published yet${g.options[0].locationDesc ? ` (${g.options[0].locationDesc})` : ''}`);
         if (!p.picks[key] && timedOpts.length === 1) p.picks[key] = timedOpts[0].option;
-        const pick = timedOpts.find((o) => o.option === p.picks[key]);
-        if (pick) chosen.push({ day: pick.day, start: pick.start, end: pick.end, title: `${code} ${g.type}`, lines: [pick.location] });
+        // One option can meet more than once a week: add all its times.
+        for (const pick of timedOpts.filter((o) => o.option === p.picks[key])) chosen.push({ day: pick.day, start: pick.start, end: pick.end, title: `${code} ${g.type}`, lines: [pick.location] });
         return h('div', { class: 'choice-group' },
           h('div', { class: 'overline' }, h('span', {}, `${g.type || 'Class'} — pick one`), timedOpts.length > 1 ? h('span', {}, `${timedOpts.length} options`) : null),
           h('div', { class: 'choices', role: 'radiogroup' }, ...timedOpts.sort((a, b) => (a.dayNum - b.dayNum) || a.start.localeCompare(b.start)).map((o) => {

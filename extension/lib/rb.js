@@ -9,27 +9,37 @@
 //     when bookings are only allowed 7 days ahead). We read the rules from the
 //     site's own WebsiteConfig text and check every slot against them and your
 //     existing bookings before offering it.
-import { NeedsLogin, todayDubai, hmDubai, dubaiDate, toMin, fromMin, addDays } from './util.js';
+import { NeedsLogin, todayDubai, dubaiDate, toMin, fromMin, addDays } from './util.js';
 
 export const RB_WEB = 'https://resourcebooker.uowdubai.ac.ae';
 export const RB_API = 'https://cyon-syd-v4-api-d3-01.azurewebsites.net/api';
 
+export function tokenUsable(t, now = Date.now()) {
+  if (!t?.token || t.rejected) return false;
+  return !t.expiresIn || (now - t.savedAt) / 1000 <= Number(t.expiresIn) - 60;
+}
+
 async function token() {
   const { rbToken } = await chrome.storage.local.get('rbToken');
-  if (!rbToken?.token) throw new NeedsLogin('Resource Booker');
-  const ageS = (Date.now() - rbToken.savedAt) / 1000;
-  if (rbToken.expiresIn && ageS > Number(rbToken.expiresIn) - 60) throw new NeedsLogin('Resource Booker');
+  if (!tokenUsable(rbToken)) throw new NeedsLogin('Resource Booker');
   return rbToken.token;
 }
 
 async function api(path, { method = 'GET', body } = {}) {
+  const bearer = await token();
   const r = await fetch(RB_API + path, {
     method,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await token()}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (r.status === 401 || r.status === 403) {
-    await chrome.storage.local.remove('rbToken');
+    // 401: remember it as rejected, since the site may keep offering us the same
+    // one. 403 may only be a permission problem, so that token can come back.
+    const { rbToken } = await chrome.storage.local.get('rbToken');
+    if (rbToken?.token === bearer) {
+      if (r.status === 401) await chrome.storage.local.set({ rbToken: { ...rbToken, rejected: true } });
+      else await chrome.storage.local.remove('rbToken');
+    }
     throw new NeedsLogin('Resource Booker');
   }
   if (!r.ok) throw new Error(`Resource Booker ${path}: HTTP ${r.status}`);
@@ -44,9 +54,10 @@ export async function getRules() {
   const html = `${cfg.LogOnMessage || ''} ${cfg.WelcomeMessage || ''}`;
   const text = new DOMParser().parseFromString(html, 'text/html').body.textContent.replace(/\s+/g, ' ');
   const num = (re) => { const m = text.match(re); return m ? Number(m[1]) : null; };
+  const hours = num(/maximum of (\d+(?:\.\d+)?) hours?/i);
   const sessions = text.match(/maximum of (\d+) sessions? in an? (\d+) days?/i);
   return {
-    maxMinutes: num(/maximum of (\d+(?:\.\d+)?) hours?/i) != null ? num(/maximum of (\d+(?:\.\d+)?) hours?/i) * 60 : null,
+    maxMinutes: hours != null ? hours * 60 : null,
     maxDaysAhead: num(/up to (\d+) days? in advance/i),
     maxSessions: sessions ? Number(sessions[1]) : null,
     periodDays: sessions ? Number(sessions[2]) : null,
@@ -93,21 +104,24 @@ export async function searchFree(type, date, from, to) {
 }
 
 export async function busyTimes(typeId, roomId, date) {
-  const start = dubaiDate(date, '00:00').toISOString();
+  const day0 = dubaiDate(date);
+  const start = day0.toISOString();
   const end = dubaiDate(date, '23:59').toISOString();
   const list = await api(`/BookingTypes/${typeId}/Resources/${roomId}/BusyTimes?StartDate=${encodeURIComponent(start)}&EndDate=${encodeURIComponent(end)}&ExcludeExamEvents=false`);
+  // Minutes from this day's midnight, clipped to the day, so a block that runs
+  // past midnight (or started yesterday) still counts. "24:00" = end of day.
   return (list || []).map((b) => {
-    const s = new Date(b.StartDateTime);
-    const e = new Date(s.getTime() + b.Duration * 60e3);
-    return { start: hmDubai(s), end: hmDubai(e), date: todayDubai(s), name: b.Name };
-  }).filter((b) => b.date === date);
+    const s = (Date.parse(b.StartDateTime) - day0) / 60e3;
+    return { s, e: s + Number(b.Duration), name: b.Name };
+  }).filter((b) => b.e > 0 && b.s < 1440)
+    .map((b) => ({ start: fromMin(Math.floor(Math.max(0, b.s))), end: fromMin(Math.ceil(Math.min(1440, b.e))), name: b.name }));
 }
 
-// Free gaps in a day, at 15-minute granularity.
+// Free gaps in a day, trimmed to the 15-minute steps bookings use.
 export function freeGaps(busy, { open = '07:00', close = '23:00', notBefore = null } = {}) {
   const blocks = busy.map((b) => [toMin(b.start), toMin(b.end)]).sort((a, b) => a[0] - b[0]);
   let cursor = toMin(open);
-  if (notBefore) cursor = Math.max(cursor, Math.ceil(toMin(notBefore) / 15) * 15);
+  if (notBefore) cursor = Math.max(cursor, toMin(notBefore));
   const end = toMin(close);
   const gaps = [];
   for (const [s, e] of blocks) {
@@ -116,7 +130,8 @@ export function freeGaps(busy, { open = '07:00', close = '23:00', notBefore = nu
     if (cursor >= end) break;
   }
   if (cursor < end) gaps.push([cursor, end]);
-  return gaps.filter(([s, e]) => e - s >= 15).map(([s, e]) => ({ start: fromMin(s), end: fromMin(e) }));
+  return gaps.map(([s, e]) => [Math.ceil(s / 15) * 15, Math.floor(e / 15) * 15])
+    .filter(([s, e]) => e - s >= 15).map(([s, e]) => ({ start: fromMin(s), end: fromMin(e) }));
 }
 
 // ---- Your bookings -----------------------------------------------------

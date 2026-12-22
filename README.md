@@ -7,7 +7,7 @@ One dashboard for **Moodle**, **SOLS**, **MY|UOWD** and **Resource Booker**, bui
 |---|---|---|
 | Overview | all | Due this week, today's classes, unread SOLSMail, sign-in status |
 | Due | Moodle | Every deadline with countdown + "What to do" (instructions, status, attached files). Alerts 3 days / 1 day / 3 h before. Lecturer-evaluation surveys hidden. |
-| Materials | Moodle | Tick files/folders → saved to `Downloads/UOWD/<subject>/<section>/`. New files are marked, and you get an alert when new ones are posted. |
+| Materials | Moodle | Tick files/folders → saved to `Downloads/UOWD/<subject>/<section>/`. New files are marked, and you get an alert when new ones are posted. File lists are saved, so they open instantly and then update from Moodle. |
 | Grades | SOLS | Assessment marks (with weighted running total) + final grades. Alert on new marks. |
 | Timetable | SOLS + MY\|UOWD | "My week" grid + a planner for current **and future** semesters (semester list read live, so new names just appear), with clash detection. |
 | Rooms | Resource Booker | Searches meeting rooms **and** library rooms together, using the correct times, plus each room's free gaps. Checks the site's own rules and your existing bookings first. |

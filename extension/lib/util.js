@@ -83,10 +83,14 @@ export function extractJsonArray(text, marker) {
   return null;
 }
 
-// File/folder names safe for chrome.downloads (Windows rules).
+// File/folder names safe for chrome.downloads (Windows rules). Long names are
+// cut before the extension, so "….pdf" stays a PDF.
 export function safeName(s, max = 80) {
-  const out = clean(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
-  return (out || 'untitled').slice(0, max);
+  const trimEnd = (x) => x.replace(/[. ]+$/, '');
+  const out = trimEnd(clean(s).replace(/\p{Cf}/gu, '').replace(/[\\/:*?"<>|\p{Cc}]/gu, '_').replace(/^\.+/, '_'));
+  if (out.length <= max) return out || 'untitled';
+  const ext = (out.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
+  return trimEnd(out.slice(0, max - ext.length)) + ext;
 }
 
 // Run async jobs with limited concurrency.

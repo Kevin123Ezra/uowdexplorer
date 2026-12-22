@@ -13,9 +13,15 @@ const VIEWS = { overview, due, materials, grades, timetable, rooms, mail, accoun
 // the interactive ones (materials, timetable, rooms) keep their state.
 const LIVE = new Set(['overview', 'due', 'grades', 'mail']);
 
+// The interactive ones still need a fresh start when their site's data first
+// arrives or its sign-in is fixed; otherwise they'd stay on "no data yet".
+const VIEW_SITE = { materials: 'moodle', timetable: 'sols' };
+const siteReady = (site) => state.status[site]?.state === 'ok' && !!state.data[site];
+
 const root = document.getElementById('view');
 let current = null;
 let state = {};
+let refreshError = '';
 
 async function loadState() {
   state = await chrome.storage.local.get(['data', 'status', 'settings', 'lastRefresh']);
@@ -32,7 +38,9 @@ function updateChrome() {
   document.querySelector('[data-count="due"]').textContent = dueSoon || '';
   document.querySelector('[data-count="mail"]').textContent = state.data.sols?.mail?.length || '';
   const last = state.lastRefresh?.at;
-  document.getElementById('last').textContent = !last ? 'Not refreshed yet' : now - last < 60e3 ? 'Updated just now' : `Updated ${relTime(last)}`;
+  const lastEl = document.getElementById('last');
+  lastEl.title = refreshError;
+  lastEl.textContent = refreshError ? 'Refresh failed. Try again.' : !last ? 'Not refreshed yet' : now - last < 60e3 ? 'Updated just now' : `Updated ${relTime(last)}`;
 }
 
 function render(name, enter = false) {
@@ -44,9 +52,12 @@ function render(name, enter = false) {
     a.classList.toggle('active', on);
     if (on) { a.setAttribute('aria-current', 'page'); a.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
   });
-  root.replaceChildren();
+  // Each render gets its own container, so a view that is still loading when you
+  // switch tabs can't add its content to the next one.
+  const page = h('div', { class: 'page' });
+  root.replaceChildren(page);
   const ctx = { ...state, refresh, go: (v) => { location.hash = v; } };
-  Promise.resolve(VIEWS[name](root, ctx)).catch((e) => root.append(notice('err', h('pre', {}, String(e?.stack || e)))));
+  Promise.resolve(VIEWS[name](page, ctx)).catch((e) => page.append(notice('err', h('pre', {}, String(e?.stack || e)))));
 }
 
 async function refresh(sites) {
@@ -56,11 +67,15 @@ async function refresh(sites) {
   btn.classList.add('is-busy');
   label.textContent = 'Refreshing…';
   try {
-    await chrome.runtime.sendMessage({ cmd: 'refresh', sites });
+    const res = await chrome.runtime.sendMessage({ cmd: 'refresh', sites });
+    refreshError = res?.error || '';
+  } catch (e) {
+    refreshError = String(e?.message || e);
   } finally {
     btn.disabled = false;
     btn.classList.remove('is-busy');
     label.textContent = 'Refresh';
+    updateChrome();
   }
 }
 
@@ -72,8 +87,11 @@ window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(loca
 
 chrome.storage.onChanged.addListener(async (changes) => {
   if (!changes.data && !changes.status && !changes.settings && !changes.lastRefresh) return;
+  if (changes.lastRefresh) refreshError = ''; // a refresh got through
+  const site = VIEW_SITE[current];
+  const wasReady = site && siteReady(site);
   await loadState();
-  if (LIVE.has(current)) render(current);
+  if (LIVE.has(current) || (site && VIEW_SITE[current] === site && !wasReady && siteReady(site))) render(current);
 });
 
 setInterval(updateChrome, 60e3);

@@ -6,19 +6,30 @@ import { NeedsLogin, fetchText, parseHTML, clean, textLines, absUrl } from './ut
 export const MOODLE = 'https://moodle.uowplatform.edu.au';
 export const MOODLE_LOGIN_URL = `${MOODLE}/auth/saml2/login.php?wants&idp=7d92f990834b758f5f69b3791c0350af&passive=off`;
 
-let session = null; // { sesskey, at }
+// Signed out = sent to Moodle's login page, or off to Microsoft.
+const loggedOut = (url) => !url.startsWith(`${MOODLE}/`) || /\/login\//.test(url);
 
-async function getSesskey() {
-  if (session && Date.now() - session.at < 10 * 60e3) return session.sesskey;
+let session = null; // { sesskey: Promise, at }, shared by calls made together
+
+async function loadSesskey() {
   const r = await fetchText(`${MOODLE}/my/`);
   const m = r.text.match(/"sesskey":"([^"]+)"/);
-  if (/\/login\//.test(r.url) || !m) throw new NeedsLogin('Moodle');
-  session = { sesskey: m[1], at: Date.now() };
-  return session.sesskey;
+  if (loggedOut(r.url) || !m) throw new NeedsLogin('Moodle');
+  return m[1];
 }
 
-export async function ajax(methodname, args) {
-  const sesskey = await getSesskey();
+function getSession() {
+  if (!session || Date.now() - session.at > 10 * 60e3) {
+    const s = { sesskey: loadSesskey(), at: Date.now() };
+    s.sesskey.catch(() => { if (session === s) session = null; });
+    session = s;
+  }
+  return session;
+}
+
+export async function ajax(methodname, args, retry = true) {
+  const used = getSession();
+  const sesskey = await used.sesskey;
   const r = await fetch(`${MOODLE}/lib/ajax/service.php?sesskey=${sesskey}&info=${methodname}`, {
     method: 'POST',
     credentials: 'include',
@@ -30,7 +41,9 @@ export async function ajax(methodname, args) {
   const code = res.errorcode || res.exception?.errorcode || '';
   if (res.error) {
     if (/sesskey|requirelogin|servicerequireslogin/i.test(code)) {
-      session = null;
+      if (session === used) session = null;
+      // The saved key may just be from an older session: try once with a new one.
+      if (retry) return ajax(methodname, args, false);
       throw new NeedsLogin('Moodle');
     }
     throw new Error(`Moodle ${methodname}: ${res.exception?.message || res.error}`);
@@ -60,12 +73,19 @@ export function isEvaluation(e) {
 
 export async function getDueEvents({ pastDays = 14, aheadDays = 90 } = {}) {
   const now = Math.floor(Date.now() / 1000);
-  const data = await ajax('core_calendar_get_action_events_by_timesort', {
-    timesortfrom: now - pastDays * 86400,
-    timesortto: now + aheadDays * 86400,
-    limitnum: 50, // server maximum
-  });
-  return data.events
+  const limitnum = 50; // server maximum
+  const events = [];
+  for (let page = 0; page < 5; page++) {
+    const data = await ajax('core_calendar_get_action_events_by_timesort', {
+      timesortfrom: now - pastDays * 86400,
+      timesortto: now + aheadDays * 86400,
+      limitnum,
+      ...(events.length ? { aftereventid: events[events.length - 1].id } : {}),
+    });
+    events.push(...data.events);
+    if (data.events.length < limitnum) break;
+  }
+  return events
     .map((e) => ({
       id: e.id,
       name: clean(e.name),
@@ -79,7 +99,6 @@ export async function getDueEvents({ pastDays = 14, aheadDays = 90 } = {}) {
       actionable: !!e.action?.actionable,
       url: e.action?.url || e.url,
       viewUrl: e.url,
-      descriptionHtml: e.description || '',
     }))
     .filter((e) => !isEvaluation(e))
     .sort((a, b) => a.due - b.due);
@@ -88,7 +107,7 @@ export async function getDueEvents({ pastDays = 14, aheadDays = 90 } = {}) {
 // "What do I need to do" for one assignment-like activity.
 export async function getActivityDetails(url) {
   const r = await fetchText(url);
-  if (/\/login\//.test(r.url)) throw new NeedsLogin('Moodle');
+  if (loggedOut(r.url)) throw new NeedsLogin('Moodle');
   const d = parseHTML(r.text);
   const desc = d.querySelector('.activity-description, #intro, .box.generalbox');
   const files = [...(desc?.querySelectorAll('a[href*="pluginfile.php"]') || [])].map((a) => ({
@@ -109,10 +128,16 @@ export async function getActivityDetails(url) {
   };
 }
 
+// Storage keys for the saved Materials lists (names and links only, never files).
+// One key per course/folder, so the dashboard and the background refresh can
+// both write without overwriting each other. Value: { at, sections | files }.
+export const materialsKey = (courseId) => `materials:${courseId}`;
+export const folderKey = (cmid) => `folder:${cmid}`;
+
 // Sections and activities of one course, from the course page.
 export async function getCourseContents(courseId) {
   const r = await fetchText(`${MOODLE}/course/view.php?id=${courseId}`);
-  if (/\/login\//.test(r.url)) throw new NeedsLogin('Moodle');
+  if (loggedOut(r.url)) throw new NeedsLogin('Moodle');
   const d = parseHTML(r.text);
   return [...d.querySelectorAll('li.section')].map((sec) => ({
     id: sec.dataset.id,
@@ -141,7 +166,7 @@ export async function resolveResource(cmid) {
   });
   let url = r.url;
   ac.abort();
-  if (/\/login\//.test(url)) throw new NeedsLogin('Moodle');
+  if (loggedOut(url)) throw new NeedsLogin('Moodle');
   if (!/pluginfile\.php/.test(url)) {
     // Display set to "embed"/"open": the file link is inside the page.
     const p = await fetchText(`${MOODLE}/mod/resource/view.php?id=${cmid}`);
@@ -162,7 +187,7 @@ export async function resolveResource(cmid) {
 // All files inside a Folder activity (keeps sub-folder paths).
 export async function folderFiles(cmid) {
   const r = await fetchText(`${MOODLE}/mod/folder/view.php?id=${cmid}`);
-  if (/\/login\//.test(r.url)) throw new NeedsLogin('Moodle');
+  if (loggedOut(r.url)) throw new NeedsLogin('Moodle');
   const d = parseHTML(r.text);
   const seen = new Set();
   return [...d.querySelectorAll('a[href*="pluginfile.php"]')]

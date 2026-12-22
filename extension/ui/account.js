@@ -1,4 +1,4 @@
-import { h, mount, SITE_NAME, signIn, relTime, pageHeader, panel, field, btn, icon } from './dom.js';
+import { h, mount, store, SITE_NAME, signIn, relTime, pageHeader, panel, field, btn, icon } from './dom.js';
 import { PROFILE_URL, checkWifiPassword } from '../lib/myuowd.js';
 import { DEFAULT_SETTINGS } from '../lib/alerts.js';
 
@@ -25,15 +25,20 @@ export default function account(root, { data, status, settings }) {
   const silent = h('input', { type: 'checkbox', checked: s.silentLogin });
   const saved = h('span', { class: 'save-status', 'aria-live': 'polite' });
   const saveSettings = async () => {
+    // The SOLS link may have been learned since this page was drawn: only
+    // replace it if it was edited here.
+    const latest = { ...DEFAULT_SETTINGS, ...(await store('settings', {})) };
+    if (entry.value.trim() === s.solsEntryUrl) entry.value = latest.solsEntryUrl;
     const next = {
-      ...s,
+      ...latest,
       solsEntryUrl: entry.value.trim(),
-      pollMinutes: Math.max(10, Number(poll.value) || 30),
+      pollMinutes: Math.min(240, Math.max(10, Number(poll.value) || 30)),
       dueAlertHours: hours.value.split(/[,\s]+/).map(Number).filter((n) => n > 0),
       solsMailWarnDays: Math.min(6, Math.max(1, Number(warn.value) || 5)),
       silentLogin: silent.checked,
     };
     await chrome.storage.local.set({ settings: next });
+    Object.assign(s, next);
     await chrome.runtime.sendMessage({ cmd: 'settingsChanged' });
     saved.replaceChildren(icon('check'), 'Saved');
   };

@@ -24,8 +24,8 @@ function findLink(doc, procRe) {
 function parseSolsDate(s) {
   const m = s.match(/(\d{2})-(\d{2})-(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*(AM|PM)?/i);
   if (!m) return null;
-  let h = Number(m[4]) % 12;
-  if (/PM/i.test(m[7] || '')) h += 12;
+  let h = Number(m[4]);
+  if (m[7]) h = (h % 12) + (/PM/i.test(m[7]) ? 12 : 0);
   return Date.parse(`${m[3]}-${m[2]}-${m[1]}T${String(h).padStart(2, '0')}:${m[5]}:${m[6]}+04:00`);
 }
 
@@ -59,9 +59,10 @@ function parseResultsForm(doc) {
   const sel = doc.querySelector('select[name="p_select_year"]');
   const form = sel?.closest('form');
   if (!sel || !form) return { year: '', years: [], form: null };
+  const yearOf = (o) => clean(o?.value || o?.textContent);
   return {
-    year: clean(sel.selectedOptions?.[0]?.textContent || sel.options[0]?.textContent),
-    years: [...sel.options].map((o) => clean(o.value || o.textContent)).filter(Boolean),
+    year: yearOf(sel.selectedOptions?.[0] || sel.options[0]),
+    years: [...sel.options].map(yearOf).filter(Boolean),
     form: {
       action: absUrl(form, 'action', SOLS_BASE),
       fields: Object.fromEntries([...form.querySelectorAll('input[type="hidden"][name]')].map((i) => [i.name, i.value])),
@@ -103,7 +104,7 @@ export async function getResultsForYear(form, year) {
   // SOLS's own form POSTs, but a cross-site POST from the extension page may
   // not carry the SOLS session cookie. The same procedure accepts the fields as
   // a GET (checked live), which is how every other SOLS page is loaded here.
-  const q = new URLSearchParams({ p_select_year: year, ...form.fields });
+  const q = new URLSearchParams({ ...form.fields, p_select_year: year });
   const r = await fetchText(`${form.action}?${q}`);
   if (isLoggedOut(r)) throw new NeedsLogin('SOLS');
   const res = parseAssignmentResults(parseHTML(r.text));
