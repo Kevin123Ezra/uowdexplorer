@@ -53,12 +53,28 @@ function parseMail(home) {
     });
 }
 
+// The year dropdown is a small POST form (p_select_year + hidden ids). Keep its
+// action and hidden fields so the dashboard can ask for another year.
+function parseResultsForm(doc) {
+  const sel = doc.querySelector('select[name="p_select_year"]');
+  const form = sel?.closest('form');
+  if (!sel || !form) return { year: '', years: [], form: null };
+  return {
+    year: clean(sel.selectedOptions?.[0]?.textContent || sel.options[0]?.textContent),
+    years: [...sel.options].map((o) => clean(o.value || o.textContent)).filter(Boolean),
+    form: {
+      action: absUrl(form, 'action', SOLS_BASE),
+      fields: Object.fromEntries([...form.querySelectorAll('input[type="hidden"][name]')].map((i) => [i.name, i.value])),
+    },
+  };
+}
+
 function parseAssignmentResults(doc) {
   const out = [];
   let current = null;
+  const { year, years, form } = parseResultsForm(doc);
   const first = doc.querySelector('table');
-  if (!first) return { year: '', subjects: out };
-  const year = doc.querySelector('select[name="p_select_year"] option:checked, select[name="p_select_year"] option')?.textContent.trim();
+  if (!first) return { year, years, form, subjects: out };
   for (const el of first.parentElement.children) {
     const txt = clean(el.textContent);
     if (el.tagName !== 'TABLE' && /^[A-Z]{4}\d{3}\b/.test(txt) && txt.length < 200) {
@@ -68,7 +84,8 @@ function parseAssignmentResults(doc) {
     } else if (el.tagName === 'TABLE' && current) {
       for (const tr of el.querySelectorAll('tbody tr')) {
         const c = [...tr.querySelectorAll('td')].map((td) => clean(td.textContent));
-        if (!c[0]) continue;
+        // SOLS puts a "Not Available" placeholder row in subjects with no marks.
+        if (!c[0] || (/^Not Available$/i.test(c[0]) && !c[1])) continue;
         const [got, outOf] = (c[1] || '').split('/').map((x) => parseFloat(x));
         current.items.push({
           name: c[0], mark: c[1] || '', weight: c[2] || '', comments: c[3] || '',
@@ -77,7 +94,20 @@ function parseAssignmentResults(doc) {
       }
     }
   }
-  return { year, subjects: out };
+  return { year, years, form, subjects: out };
+}
+
+// Assignment results for another year, using the form saved by the last refresh.
+export async function getResultsForYear(form, year) {
+  if (!form?.action) throw new Error('SOLS year selector not found. Press Refresh and try again.');
+  // SOLS's own form POSTs, but a cross-site POST from the extension page may
+  // not carry the SOLS session cookie. The same procedure accepts the fields as
+  // a GET (checked live), which is how every other SOLS page is loaded here.
+  const q = new URLSearchParams({ p_select_year: year, ...form.fields });
+  const r = await fetchText(`${form.action}?${q}`);
+  if (isLoggedOut(r)) throw new NeedsLogin('SOLS');
+  const res = parseAssignmentResults(parseHTML(r.text));
+  return { ...res, year: res.year || year };
 }
 
 function parseEnrolmentRecord(doc) {
@@ -150,7 +180,7 @@ export async function getAll(entryUrl) {
   ]);
   return {
     mail: parseMail(home),
-    results: results || { year: '', subjects: [] },
+    results: results || { year: '', years: [], form: null, subjects: [] },
     record,
     timetable,
   };
